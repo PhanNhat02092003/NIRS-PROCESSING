@@ -72,7 +72,7 @@ OUT_DIR = "checkpoint/leafy_pca_lda"
 # training) -- not a blind split of the full pool. Update this whenever a
 # newer scanning session is folded into the CSV (merge_*.py scripts tag
 # each one's rows with a distinct "source" value).
-NEWEST_SOURCE = "new-test-data-2026-11-25"
+NEWEST_SOURCE = "new-test-data-2026-11-29"
 FLAMENIR_N_PCA = 80
 
 RECIPES = {
