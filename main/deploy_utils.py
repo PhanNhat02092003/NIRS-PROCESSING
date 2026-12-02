@@ -275,8 +275,24 @@ def _coded(code: str, conf: float) -> dict:
 # be scanned at that position in production; a different position was not
 # validated and may be far less accurate (see analyze_leafy_positions.py's
 # La1/Cuong numbers).
+#
+# Real-world testing also found Đậu Cove (cowpea) samples coming back as
+# LEAFY_MERGED_LABEL on FLAMENIR -- confirmed structurally, not a fluke:
+# Rau Lá/Đậu Cove's derivative-feature centroid distance is the smallest of
+# any pair among the 6 production categories, smaller than either class's
+# own within-class spread. _resolve_daucove_confirm() (train_leafy_daucove_
+# binary.py, checkpoint/leafy_daucove_binary/{machine}/model.joblib) runs
+# BEFORE _resolve_leafy_subtype() to catch this: PCA+RandomForest on
+# FLAMENIR reaches ~77% balanced accuracy on this pair (a flat PCA+LDA, same
+# approach as the 4-way model, only reaches ~56% -- not useful), PCA+LDA on
+# OCEANFX already reaches ~90%. No special scan position needed for this
+# one -- confirmed Đậu Cove's own spectrum doesn't depend on leaf-face
+# position the way the 4 leafy greens' does -- trained directly on the same
+# ALL_downsampled3_6class.csv the 6-class model itself uses.
 LEAFY_MERGED_LABEL = "Rau Lá"
+DAU_COVE_LABEL = "Đậu Cove"
 _LEAFY_PCA_LDA_CACHE = {}
+_DAUCOVE_BINARY_CACHE = {}
 
 
 def _load_leafy_pca_lda(machine: str):
@@ -286,6 +302,37 @@ def _load_leafy_pca_lda(machine: str):
             raise FileNotFoundError(f"Leafy PCA+LDA model not found for {machine}: {path}")
         _LEAFY_PCA_LDA_CACHE[machine] = joblib.load(path)
     return _LEAFY_PCA_LDA_CACHE[machine]
+
+
+def _load_daucove_binary(machine: str):
+    if machine not in _DAUCOVE_BINARY_CACHE:
+        path = f"checkpoint/leafy_daucove_binary/{machine}/model.joblib"
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Rau La / Dau Cove binary model not found for {machine}: {path}")
+        _DAUCOVE_BINARY_CACHE[machine] = joblib.load(path)
+    return _DAUCOVE_BINARY_CACHE[machine]
+
+
+def _resolve_daucove_confirm(spectra: np.ndarray, machine: str):
+    """Confirms whether a sample the 6-class model called LEAFY_MERGED_LABEL
+    is really one of the 4 leafy greens or actually Dau Cove -- real-world
+    testing found the 6-class GuidedDCNet confusing the two on FLAMENIR
+    (train_leafy_daucove_binary.py: their derivative-feature centroid
+    distance is the smallest of any pair among the 6 production categories,
+    smaller than either class's own within-class spread). Must run BEFORE
+    _resolve_leafy_subtype(), which only knows how to resolve among the 4
+    real leafy categories and would silently mis-resolve a true Dau Cove
+    sample to one of them.
+
+    `spectra` must be the ORIGINAL, unbinned request spectra -- same
+    requirement as _resolve_leafy_subtype(), this model was trained on
+    full-resolution data/{machine}/ALL_downsampled3_6class.csv, not
+    GuidedDCNet's BIN=8-reduced OCEANFX input."""
+    bundle = _load_daucove_binary(machine)
+    X = snv(savgol_smooth(spectra)).astype(np.float32)
+    preds = bundle["pipeline"].predict(X)
+    confs = bundle["pipeline"].predict_proba(X).max(axis=1)
+    return list(preds), list(confs)
 
 
 def _resolve_leafy_subtype(spectra: np.ndarray, machine: str):
@@ -341,10 +388,20 @@ def analyze_spectrum(spectra: np.ndarray, machine: str):
     # one of those 9 and would silently get an all-zero one-hot otherwise.
     leafy_idx = [i for i, c in enumerate(categories) if c == LEAFY_MERGED_LABEL]
     if leafy_idx:
-        leafy_subtypes, leafy_confs = _resolve_leafy_subtype(spectra[leafy_idx], machine)
-        for j, i in enumerate(leafy_idx):
-            categories[i] = leafy_subtypes[j]
-            cat_conf[i] = leafy_confs[j]
+        # Confirm Rau Lá vs Đậu Cove first (see _resolve_daucove_confirm) --
+        # only the ones confirmed as real leafy greens go on to the 4-way
+        # resolver; a confirmed Đậu Cove is used directly.
+        confirm_cats, confirm_confs = _resolve_daucove_confirm(spectra[leafy_idx], machine)
+        still_leafy = [i for i, c in zip(leafy_idx, confirm_cats) if c != DAU_COVE_LABEL]
+        for i, c, conf in zip(leafy_idx, confirm_cats, confirm_confs):
+            if c == DAU_COVE_LABEL:
+                categories[i] = c
+                cat_conf[i] = conf
+        if still_leafy:
+            leafy_subtypes, leafy_confs = _resolve_leafy_subtype(spectra[still_leafy], machine)
+            for j, i in enumerate(still_leafy):
+                categories[i] = leafy_subtypes[j]
+                cat_conf[i] = leafy_confs[j]
 
     detected_list, detect_conf = infer_substances_detection(spectra, machine, categories)
     severity_list, severity_conf = infer_substances_severity(spectra, machine, categories, detected_list)
