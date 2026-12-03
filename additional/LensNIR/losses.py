@@ -91,7 +91,14 @@ class MultiTaskLoss(nn.Module):
 
     Args:
         weighting:          'uncertainty' | 'fixed'
-        use_aux:            add the quality-head CrossEntropy as a third task
+        use_aux:            add the quality-head CrossEntropy (or, if
+                            aux_multilabel, per-target BCE) as a third task
+        aux_multilabel:     aux_logits/aux_labels are (B, n_aux) independent
+                            presence flags (DanangLeafy6: one sigmoid per
+                            pesticide substance), scored with
+                            binary_cross_entropy_with_logits, instead of a
+                            single (B,) softmax class index scored with
+                            cross_entropy (Rapeseed's N-/N+ head).
         lambda_food:        fixed weight for classification loss (weighting='fixed')
         lambda_regression:  fixed weight for regression loss
         lambda_aux:         fixed weight for quality loss
@@ -102,6 +109,8 @@ class MultiTaskLoss(nn.Module):
         self,
         weighting: str = "uncertainty",
         use_aux: bool = False,
+        aux_multilabel: bool = False,
+        aux_pos_weight: torch.Tensor = None,
         lambda_food: float = 1.0,
         lambda_regression: float = 1.0,
         lambda_aux: float = 1.0,
@@ -111,6 +120,20 @@ class MultiTaskLoss(nn.Module):
         assert weighting in ("uncertainty", "fixed")
         self.weighting = weighting
         self.use_aux = use_aux
+        self.aux_multilabel = aux_multilabel
+        # Per-substance BCE pos_weight = n_absent/n_present on the training
+        # fold (DanangLeafy6's presence head: each substance present only
+        # 9-36% of rows). Without it the head converges to a very
+        # conservative decision boundary that almost never predicts
+        # "present" (recall on the minority class near 0, even though raw
+        # accuracy looks fine) -- which then starves quality_rules of any
+        # substance to actually check, collapsing the derived decision
+        # toward "PASS for everyone" instead of the opposite ("FAIL for
+        # everyone") collapse seen without a presence head at all.
+        if aux_pos_weight is not None:
+            self.register_buffer("aux_pos_weight", aux_pos_weight)
+        else:
+            self.aux_pos_weight = None
 
         self.food_loss = FoodClassificationLoss()
         self.reg_loss = MaskedRegressionLoss(regression_delta)
@@ -134,7 +157,11 @@ class MultiTaskLoss(nn.Module):
         L2 = self.reg_loss(reg_pred, reg_target)
         losses = [L1, L2]
         if self.use_aux:
-            L3 = F.cross_entropy(aux_logits, aux_labels)
+            if self.aux_multilabel:
+                L3 = F.binary_cross_entropy_with_logits(aux_logits, aux_labels.float(),
+                                                        pos_weight=self.aux_pos_weight)
+            else:
+                L3 = F.cross_entropy(aux_logits, aux_labels)
             losses.append(L3)
         else:
             L3 = torch.zeros((), device=L1.device)

@@ -127,11 +127,15 @@ def run(dataset: str):
     # --- quality ---
     qual_folds = []
     for p in preds:
-        if spec.get("quality_col"):  # Rapeseed: learned head, aux_true/aux_pred already 0/1
+        if spec.get("detect_presence"):  # DanangLeafy6: presence head gates quality_rules
+            y_true_q = derive_quality(p["reg_true"], p["food_true"], food_classes, target_names, spec["quality_rules"], missing_ok=True)
+            y_pred_q = derive_quality(p["reg_pred"], p["food_pred"], food_classes, target_names, spec["quality_rules"], presence=p["aux_pred"])
+        elif spec.get("quality_col"):  # Rapeseed: learned head, aux_true/aux_pred already 0/1
             y_true_q, y_pred_q = p["aux_true"], p["aux_pred"]
         else:  # Grainit/Mango: rule-derived from predicted class + predicted regression
-            y_true_q = derive_quality(p["reg_true"], p["food_true"], food_classes, target_names, spec["quality_rules"])
-            y_pred_q = derive_quality(p["reg_pred"], p["food_pred"], food_classes, target_names, spec["quality_rules"])
+            missing_ok = spec.get("quality_missing_ok", False)
+            y_true_q = derive_quality(p["reg_true"], p["food_true"], food_classes, target_names, spec["quality_rules"], missing_ok=missing_ok)
+            y_pred_q = derive_quality(p["reg_pred"], p["food_pred"], food_classes, target_names, spec["quality_rules"], missing_ok=missing_ok)
         valid = ~(np.isnan(y_true_q) | np.isnan(y_pred_q))
         qual_folds.append(clf_metrics(y_true_q[valid], y_pred_q[valid]))
     qacc_m, qacc_s = mean_std(qual_folds, "accuracy")

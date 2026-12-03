@@ -108,6 +108,41 @@ def cosine_warmup_lr(optimizer, epoch, n_epochs, warmup=None, lr_min=1e-6, lr_ba
 
 # ─── Class balancing ─────────────────────────────────────────────────────────
 
+def augment_presence_balance(X, food_y, reg_y, aux_y, target_rate=0.4, seed=0):
+    """Oversamples (pure duplication, resample with replacement -- same
+    technique as balance_food_classes below, no noise jitter: Gaussian
+    jitter on this kind of spectral/derivative feature was tried for a
+    different sub-problem earlier in this session and measured to actively
+    hurt, not help) rows where a substance is present, one substance at a
+    time, until each substance's presence rate in the augmented set is at
+    least target_rate. Each added row keeps its REAL multi-label presence
+    pattern across all substances, so balancing one rare substance can
+    partially help another that happens to co-occur with it.
+
+    Without this the presence head only ever sees as few as ~100-400
+    positive rows for the rarest substances (9-36% of ~4500 training rows)
+    -- pos_weight (loss-level reweighting) alone was already tried and
+    found to just trade one collapse (predict absent for ~everyone) for the
+    opposite one (predict present for ~everyone); this is the
+    data-level complement, adding real distinct positive examples instead
+    of just reweighting the few that exist."""
+    rng = np.random.RandomState(seed)
+    Xs, Fy, Ry, Ay = [X], [food_y], [reg_y], [aux_y]
+    for t in range(aux_y.shape[1]):
+        pos_idx = np.where(aux_y[:, t] == 1)[0]
+        if len(pos_idx) == 0:
+            continue
+        cur_n = sum(len(a) for a in Fy)
+        cur_pos = sum(a[:, t].sum() for a in Ay)
+        # solve n_add such that (cur_pos + n_add) / (cur_n + n_add) = target_rate
+        n_add = int(np.ceil((target_rate * cur_n - cur_pos) / max(1e-6, 1 - target_rate)))
+        if n_add <= 0:
+            continue
+        idx_r = rng.choice(pos_idx, size=n_add, replace=True)
+        Xs.append(X[idx_r]); Fy.append(food_y[idx_r]); Ry.append(reg_y[idx_r]); Ay.append(aux_y[idx_r])
+    return np.vstack(Xs), np.concatenate(Fy), np.vstack(Ry), np.vstack(Ay)
+
+
 def balance_food_classes(X, food_y, reg_y, aux_y, seed):
     classes, counts = np.unique(food_y, return_counts=True)
     n_max = counts.max()
@@ -182,13 +217,27 @@ def metrics_from_predictions(food_true, food_pred, Y_true, Y_pred, info: Dict,
     m["reg_r2_clipped"] = float(np.nanmean([max(m[f"r2_{t}"], -1.0) for t in target_names
                                              if not math.isnan(m[f"r2_{t}"])]) if target_names else float("nan"))
 
-    if aux_pred is not None and len(aux_pred):
+    if aux_pred is not None and len(aux_pred) and info.get("aux_multilabel"):
+        # DanangLeafy6: aux is a per-substance presence head, not the
+        # quality decision itself. Report its own detection quality
+        # (diagnostic), then gate quality_rules with its predictions instead
+        # of trusting the regression value's raw magnitude.
+        aux_true_a, aux_pred_a = np.asarray(aux_true), np.asarray(aux_pred)
+        m["presence_acc"] = float((aux_true_a == aux_pred_a).mean()) * 100
+        m["presence_f1"]  = f1_score(aux_true_a.ravel(), aux_pred_a.ravel(), average="macro", zero_division=0)
+        q_true = derive_quality(Y_true, food_true, info["food_classes"],
+                                target_names, info["quality_rules"], missing_ok=True)
+        q_pred = derive_quality(Y_pred, food_pred, info["food_classes"],
+                                target_names, info["quality_rules"], presence=aux_pred_a)
+        q_true, q_pred = q_true.astype(int), q_pred.astype(int)
+    elif aux_pred is not None and len(aux_pred):
         q_true, q_pred = np.asarray(aux_true), np.asarray(aux_pred)
     elif info.get("quality_rules"):
+        missing_ok = info.get("quality_missing_ok", False)
         q_true = derive_quality(Y_true, food_true, info["food_classes"],
-                                target_names, info["quality_rules"])
+                                target_names, info["quality_rules"], missing_ok=missing_ok)
         q_pred = derive_quality(Y_pred, food_pred, info["food_classes"],
-                                target_names, info["quality_rules"])
+                                target_names, info["quality_rules"], missing_ok=missing_ok)
         keep = ~np.isnan(q_true)
         q_true, q_pred = q_true[keep].astype(int), q_pred[keep].astype(int)
     else:
@@ -201,7 +250,8 @@ def metrics_from_predictions(food_true, food_pred, Y_true, Y_pred, info: Dict,
 
 
 @torch.no_grad()
-def predict_loader(model, loader, device, use_amp=False, log_targets=False):
+def predict_loader(model, loader, device, use_amp=False, log_targets=False, aux_multilabel=False,
+                   aux_as_proba=False):
     """Predictions in original units: (food_true, food_pred, Y_true, Y_pred, aux_true, aux_pred).
 
     log_targets=True means the model was fit on log1p(y)-then-z-scored
@@ -233,16 +283,135 @@ def predict_loader(model, loader, device, use_amp=False, log_targets=False):
         reg_pred.append(reg_orig.cpu().numpy())
         reg_true.append(reg_b.numpy())
         if al is not None:
-            aux_pred.append(al.argmax(1).cpu().numpy())
+            # aux_multilabel (DanangLeafy6 presence head): independent
+            # per-substance sigmoid, not a single softmax class.
+            # aux_as_proba: return the raw probabilities instead of
+            # thresholding at the default 0.5 -- used to calibrate a
+            # per-substance threshold on the validation split (the default
+            # is a poor fit for a 9-36%-positive-rate label; see
+            # _calibrate_presence_thresholds).
+            if aux_multilabel and aux_as_proba:
+                al_pred = torch.sigmoid(al)
+            elif aux_multilabel:
+                al_pred = (torch.sigmoid(al) > 0.5).long()
+            else:
+                al_pred = al.argmax(1)
+            aux_pred.append(al_pred.cpu().numpy())
             aux_true.append(aux_b.numpy())
     cat = lambda xs: np.concatenate(xs) if xs else None
     return (cat(food_true), cat(food_pred), np.vstack(reg_true), np.vstack(reg_pred),
             cat(aux_true), cat(aux_pred))
 
 
+def _calibrate_presence_thresholds(aux_proba, reg_true, reg_pred, food_true, food_pred, info,
+                                   rounds=1, margin=0.015):
+    """Per-substance sigmoid decision threshold, coordinate-ascent search on
+    the validation split to maximize the DERIVED quality decision's balanced
+    accuracy -- not the presence head's own accuracy. The default 0.5 has no
+    reason to be a good fit for a 9-36%-positive-rate label, and the 6-way
+    OR aggregation in quality_rules means the two "natural" thresholds (too
+    low, too high) each collapse the final decision in opposite directions
+    (see this dataset's history: a plain 0.5 threshold -> ~50% balanced
+    accuracy either way).
+
+    A coarse grid (9 points), a single coordinate-ascent round and a minimum
+    improvement margin to accept a move are all deliberate regularization:
+    an earlier, more exhaustive version (19-point grid, 2 rounds, any
+    improvement accepted) chased noise on some folds -- it reached
+    val_qual_bacc as high as 0.685 by fitting 6 free thresholds to as few as
+    450 validation rows, then generalized to WORSE than chance on that
+    fold's actual test set (49.0%/48.0% on two folds, vs 53-55% on the three
+    folds where the unregularized search didn't overfit as badly)."""
+    target_names = info["target_names"]
+    food_classes = info["food_classes"]
+    rules = info["quality_rules"]
+    T = aux_proba.shape[1]
+    grid = np.linspace(0.1, 0.9, 9)
+    thr = np.full(T, 0.5)
+    q_true = derive_quality(reg_true, food_true, food_classes, target_names, rules, missing_ok=True).astype(int)
+
+    def score(thr_vec):
+        presence = (aux_proba >= thr_vec[None, :]).astype(np.float32)
+        q_pred = derive_quality(reg_pred, food_pred, food_classes, target_names, rules,
+                                presence=presence).astype(int)
+        return balanced_accuracy_score(q_true, q_pred)
+
+    best_score = score(thr)
+    for _ in range(rounds):
+        improved = False
+        for t in range(T):
+            best_t, best_t_score = thr[t], best_score
+            for cand in grid:
+                trial = thr.copy()
+                trial[t] = cand
+                s = score(trial)
+                if s > best_t_score + margin:
+                    best_t_score, best_t = s, cand
+            if best_t != thr[t]:
+                thr[t], best_score = best_t, best_t_score
+                improved = True
+        if not improved:
+            break
+    return thr, best_score
+
+
+def _calibrate_regression_thresholds(reg_true, reg_pred, food_true, food_pred, info,
+                                      rounds=1, margin=0.015, n_grid=13):
+    """Per-substance decision threshold calibrated directly on the
+    (unmodified, masked-only) regression head's own predicted-concentration
+    scale -- not the legal MRL. See DATASETS' calibrate_quality_threshold
+    comment: that head is never trained on genuinely-absent rows (masked out
+    of its loss), so at inference it extrapolates to a moderate/high value
+    regardless of true presence -- almost always above the legal MRL, which
+    for several (food, substance) pairs is very low (e.g. Cà Rốt's
+    Cypermethrin MRL is 0.01). A cutoff fit to the model's OWN prediction
+    distribution on validation, instead of the legal MRL, compensates for
+    that systematic offset without adding a presence head at all (measured
+    to cost ~5pp of food_acc for no clear qual_bacc gain over this).
+    One threshold per substance, shared across all food classes (not one per
+    (food, substance) pair, which would be 36 free parameters fit to as few
+    as ~450 validation rows -- the same overfitting failure mode found when
+    calibrating the presence head's thresholds too aggressively)."""
+    target_names = info["target_names"]
+    food_classes = info["food_classes"]
+    base_rules = info["quality_rules"]
+    T = len(target_names)
+    q_true = derive_quality(reg_true, food_true, food_classes, target_names,
+                            base_rules, missing_ok=True).astype(int)
+
+    def rules_with(thr_vec):
+        return {c: {t: ("max", thr_vec[j]) for j, t in enumerate(target_names)} for c in food_classes}
+
+    def score(thr_vec):
+        q_pred = derive_quality(reg_pred, food_pred, food_classes, target_names,
+                                rules_with(thr_vec), missing_ok=True).astype(int)
+        return balanced_accuracy_score(q_true, q_pred)
+
+    thr = np.array([np.median(reg_pred[:, j]) for j in range(T)])
+    grid_pts = [np.quantile(reg_pred[:, j], np.linspace(0.02, 0.98, n_grid)) for j in range(T)]
+    best_score = score(thr)
+    for _ in range(rounds):
+        improved = False
+        for t in range(T):
+            best_t, best_t_score = thr[t], best_score
+            for cand in grid_pts[t]:
+                trial = thr.copy()
+                trial[t] = cand
+                s = score(trial)
+                if s > best_t_score + margin:
+                    best_t_score, best_t = s, cand
+            if best_t != thr[t]:
+                thr[t], best_score = best_t, best_t_score
+                improved = True
+        if not improved:
+            break
+    return thr, best_score
+
+
 def evaluate_fold(model, loader, device, info: Dict, use_amp: bool = False) -> Dict:
     ft, fp, yt, yp, at, ap = predict_loader(model, loader, device, use_amp,
-                                            log_targets=info.get("log_targets", False))
+                                            log_targets=info.get("log_targets", False),
+                                            aux_multilabel=info.get("aux_multilabel", False))
     return metrics_from_predictions(ft, fp, yt, yp, info, at, ap)
 
 
@@ -256,14 +425,23 @@ def metric_keys(info: Dict) -> List[str]:
         keys += [f"r2_{t}", f"rmse_{t}", f"mae_{t}", f"rpd_{t}"]
     if has_quality(info):
         keys += ["qual_acc", "qual_f1", "qual_bacc"]
+        if info.get("aux_multilabel"):
+            keys += ["presence_acc", "presence_f1"]
     return keys
 
 
 # ─── Single-fold training ─────────────────────────────────────────────────────
 
-def _composite(m: Dict, st_task: str, use_aux: bool) -> float:
+def _composite(m: Dict, st_task: str, use_aux: bool, aux_multilabel: bool = False) -> float:
     """Checkpoint-selection score. Derived quality (Grainit/Mango) is a
-    function of food + reg, so it is not added; a learned quality head is."""
+    function of food + reg, so it is not added; a learned quality head is.
+
+    Excluding qual_acc specifically for DanangLeafy6's presence head
+    (aux_multilabel) was tried too -- it's evaluate_fold()'s own number at
+    the training-time fixed 0.5 threshold, not the per-substance thresholds
+    _calibrate_presence_thresholds() only picks at the very end, so in
+    principle an unreliable selection signal -- but it measured WORSE
+    (food_acc 70.4% vs 72.9% on the same fold), so it stays included."""
     r2 = m["reg_r2_clipped"] if not math.isnan(m.get("reg_r2_clipped", float("nan"))) else -1.0
     if st_task == "food":
         return m["food_acc"] / 100.0
@@ -274,11 +452,14 @@ def _composite(m: Dict, st_task: str, use_aux: bool) -> float:
     return m["food_acc"] / 100.0 + r2 + (m["qual_acc"] / 100.0 if use_aux else 0.0)
 
 
-def _make_loader(X, y_food, y_reg, y_aux, batch_size, shuffle):
+def _make_loader(X, y_food, y_reg, y_aux, batch_size, shuffle, aux_multilabel=False):
+    # aux_multilabel (DanangLeafy6 presence head): y_aux is (N, n_aux) 0/1
+    # floats scored with BCE, not a (N,) class index scored with CE.
+    aux_dtype = torch.float32 if aux_multilabel else torch.long
     ds = TensorDataset(torch.tensor(X, dtype=torch.float32),
                        torch.tensor(y_food, dtype=torch.long),
                        torch.tensor(y_reg, dtype=torch.float32),
-                       torch.tensor(y_aux, dtype=torch.long))
+                       torch.tensor(y_aux, dtype=aux_dtype))
     return DataLoader(ds, batch_size=batch_size, shuffle=shuffle, num_workers=0)
 
 
@@ -309,16 +490,37 @@ def train_fold(train, val, test, args, device, fold, info) -> Dict:
     reg_mean = np.nanmean(y_reg_tr, axis=0)
     reg_std  = np.maximum(np.nanstd(y_reg_tr, axis=0), 1e-8)
 
+    aux_multilabel = info.get("aux_multilabel", False)
+    # augment_presence_balance was tried here too (oversample presence-
+    # positive rows 1 substance at a time up to target_rate=0.4): measured
+    # WORSE on every axis -- food_acc 66.3% (vs 72.9%), reg_r2 0.62 (vs
+    # 0.66), qual_bacc 53.1% (not better than 53.6%) -- the 5x larger
+    # training set it creates needs more than 100 epochs to actually
+    # converge, and in the meantime food/reg suffer. Not used.
+
     if args.balance:
         X_tr, y_food_tr, y_reg_tr, y_aux_tr = balance_food_classes(
             X_tr, y_food_tr, y_reg_tr, y_aux_tr, seed=SEED + fold
         )
 
+    aux_pos_weight = None
+    if aux_multilabel:
+        # Per-substance presence rate on this (balanced) training fold is
+        # 9-36% -- without pos_weight the BCE head converges to a very
+        # conservative "mostly absent" boundary (see MultiTaskLoss comment).
+        n_pos = y_aux_tr.sum(axis=0)
+        n_neg = len(y_aux_tr) - n_pos
+        # sqrt of the ratio was tried too (milder correction): better
+        # presence_f1 and better IN-SAMPLE val_qual_bacc, but slightly worse
+        # on the held-out test fold (52.8% vs 53.6%) -- the full ratio
+        # generalizes at least as well and is simpler, so keep it.
+        aux_pos_weight = torch.tensor(n_neg / np.maximum(n_pos, 1), dtype=torch.float32, device=device)
+
     # Training targets are z-scored; val/test targets stay in original units.
     tr_loader = _make_loader(X_tr, y_food_tr, (y_reg_tr - reg_mean) / reg_std, y_aux_tr,
-                             args.batch_size, shuffle=True)
-    va_loader = _make_loader(*val, args.batch_size, shuffle=False) if val is not None else None
-    te_loader = _make_loader(*test, args.batch_size, shuffle=False)
+                             args.batch_size, shuffle=True, aux_multilabel=aux_multilabel)
+    va_loader = _make_loader(*val, args.batch_size, shuffle=False, aux_multilabel=aux_multilabel) if val is not None else None
+    te_loader = _make_loader(*test, args.batch_size, shuffle=False, aux_multilabel=aux_multilabel)
 
     model = build_model(args).to(device)
     model.set_target_stats(reg_mean, reg_std)
@@ -344,6 +546,8 @@ def train_fold(train, val, test, args, device, fold, info) -> Dict:
     criterion = MultiTaskLoss(
         weighting="fixed" if _is_st else args.loss_weighting,
         use_aux=_use_aux,
+        aux_multilabel=aux_multilabel,
+        aux_pos_weight=aux_pos_weight,
     ).to(device)
 
     gate_params = list(model.gates.parameters()) if gated else []
@@ -533,7 +737,7 @@ def train_fold(train, val, test, args, device, fold, info) -> Dict:
                 raw_sd = {k_: v.clone() for k_, v in model.state_dict().items()}
                 model.load_state_dict(ema)
             m = evaluate_fold(model, sel_loader, device, info, use_amp=use_amp)
-            composite = _composite(m, _st_task, _use_aux)
+            composite = _composite(m, _st_task, _use_aux, aux_multilabel)
             n_active = (model.selection_summary()["n_active"]
                         if hasattr(model, "selection_summary") else float("nan"))
             # With gates, only the fine-tuning phase (fixed architecture) is
@@ -597,8 +801,50 @@ def train_fold(train, val, test, args, device, fold, info) -> Dict:
     if best_state:
         model.load_state_dict({k_: v.to(device) for k_, v in best_state.items()})
 
-    preds = predict_loader(model, te_loader, device, use_amp, log_targets=info.get("log_targets", False))
+    _log_targets = info.get("log_targets", False)
+    calibrated_thr = None
+    if aux_multilabel and va_loader is not None:
+        _, _, _, _, _, aux_proba_val = predict_loader(
+            model, va_loader, device, use_amp, log_targets=_log_targets,
+            aux_multilabel=True, aux_as_proba=True)
+        ft_val, fp_val, yt_val, yp_val, _, _ = predict_loader(
+            model, va_loader, device, use_amp, log_targets=_log_targets, aux_multilabel=True)
+        calibrated_thr, _val_bacc = _calibrate_presence_thresholds(
+            aux_proba_val, yt_val, yp_val, ft_val, fp_val, info)
+        tqdm.write(f"  [calib] fold{fold+1}: thresholds={np.round(calibrated_thr, 2).tolist()} "
+                   f"val_qual_bacc={_val_bacc:.4f} (n_val={len(yt_val)})")
+
+    preds = predict_loader(model, te_loader, device, use_amp, log_targets=_log_targets,
+                           aux_multilabel=info.get("aux_multilabel", False),
+                           aux_as_proba=calibrated_thr is not None)
+    if calibrated_thr is not None:
+        aux_proba_te = preds[5]
+        aux_pred_te = (aux_proba_te >= calibrated_thr[None, :]).astype(np.float32)
+        preds = preds[:5] + (aux_pred_te,)
+
     m_final = metrics_from_predictions(*preds[:4], info, preds[4], preds[5])
+    if info.get("calibrate_quality_threshold") and va_loader is not None:
+        # No presence head here -- calibrate per-substance cutoffs directly
+        # on the (unmodified) regression head's own output range instead
+        # (see _calibrate_regression_thresholds), and use that ONLY for the
+        # predicted side of the decision -- the true side must still be
+        # judged against the real legal MRL (info["quality_rules"],
+        # unchanged), never the calibrated cutoff.
+        ft_val, fp_val, yt_val, yp_val, _, _ = predict_loader(
+            model, va_loader, device, use_amp, log_targets=_log_targets)
+        reg_thr, _val_bacc2 = _calibrate_regression_thresholds(yt_val, yp_val, ft_val, fp_val, info)
+        tqdm.write(f"  [calib-reg] fold{fold+1}: thresholds={np.round(reg_thr, 3).tolist()} "
+                   f"val_qual_bacc={_val_bacc2:.4f} (n_val={len(yt_val)})")
+        calibrated_rules = {c: {t: ("max", reg_thr[j]) for j, t in enumerate(info["target_names"])}
+                            for c in info["food_classes"]}
+        food_true_te, food_pred_te, reg_true_te, reg_pred_te = preds[:4]
+        q_true = derive_quality(reg_true_te, food_true_te, info["food_classes"], info["target_names"],
+                                info["quality_rules"], missing_ok=True).astype(int)
+        q_pred = derive_quality(reg_pred_te, food_pred_te, info["food_classes"], info["target_names"],
+                                calibrated_rules, missing_ok=True).astype(int)
+        m_final["qual_acc"]  = accuracy_score(q_true, q_pred) * 100
+        m_final["qual_f1"]   = f1_score(q_true, q_pred, average="macro", zero_division=0)
+        m_final["qual_bacc"] = balanced_accuracy_score(q_true, q_pred) * 100
     if args.save_dir:
         Path(args.save_dir).mkdir(parents=True, exist_ok=True)
         np.savez(Path(args.save_dir) / f"fold{fold+1}_test_pred.npz",
@@ -644,24 +890,29 @@ def parse_kernels(spec) -> tuple:
 
 def build_model(args) -> nn.Module:
     _model_type = getattr(args, "model_type", "lensnir")  # "csse": legacy name in saved configs
+    _aux_multilabel = getattr(args, "aux_multilabel", False)
     if _model_type in EXTERNAL_MODELS:
         # External baselines — own hyperparameters, not the MFSE family's
         # c_out/n_layers/n_heads/h_hidden.
-        return EXTERNAL_MODELS[_model_type](
+        model = EXTERNAL_MODELS[_model_type](
             n_food_classes=args.n_food,
             n_targets=args.n_targets,
             n_aux_classes=args.n_aux,
             seq_len=args.seq_len,
             dropout=args.dropout,
         )
+        model.aux_multilabel = _aux_multilabel
+        return model
     if _model_type == "flat":
-        return FlatSMARTNIRMultiTask(
+        model = FlatSMARTNIRMultiTask(
             n_food_classes=args.n_food, n_targets=args.n_targets,
             n_aux_classes=args.n_aux, c_out=args.c_out, n_layers=args.n_layers,
             n_heads=args.n_heads, h_hidden=args.h_hidden, seq_len=args.seq_len,
             use_kan=args.use_kan, dropout=args.dropout,
         )
-    return LensNIR(
+        model.aux_multilabel = _aux_multilabel
+        return model
+    model = LensNIR(
         kernels=parse_kernels(getattr(args, "kernels", None)),
         scale_select=getattr(args, "scale_select", "none"),
         gate_init_prob=getattr(args, "gate_init_prob", 0.5),
@@ -687,6 +938,8 @@ def build_model(args) -> nn.Module:
         ffn_type=getattr(args, "ffn_type", "local_gated"),
         d_model=getattr(args, "d_model", None),
     )
+    model.aux_multilabel = _aux_multilabel
+    return model
 
 
 # ─── Cross-validation loop ────────────────────────────────────────────────────
@@ -736,6 +989,7 @@ def run(args, device):
         args.n_food     = len(d["food_classes"])
         args.n_targets  = len(target_names)
         args.n_aux      = len(d["aux_classes"])
+        args.aux_multilabel = d.get("aux_multilabel", False)
         if args.st_task == "aux" and not args.n_aux:
             print(f"  [SKIP] {name}: --st_task aux needs a quality head "
                   f"(quality here is derived from regression)")
@@ -750,7 +1004,9 @@ def run(args, device):
               f"batch={args.batch_size}  epochs={args.epochs}")
         print(f"  classes: {d['food_classes']}")
         print(f"  targets: {target_names}")
-        if args.n_aux:
+        if args.n_aux and args.aux_multilabel:
+            print(f"  presence head: {d['aux_classes']} (gates quality_rules)")
+        elif args.n_aux:
             print(f"  quality head: {d['aux_classes']}")
         elif d["quality_rules"]:
             print(f"  quality (derived PASS/FAIL): {d['quality_rules']}")

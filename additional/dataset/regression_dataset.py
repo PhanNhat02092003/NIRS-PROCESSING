@@ -7,27 +7,32 @@ import os
 from dataset.preprocessing import preprocess_spectra
 
 class RegressionNIRSDataset(Dataset):
-    def __init__(self, data_filepath: str, target_column: str, apply_savgol_snv: bool = True):
+    def __init__(self, data_filepath: str, target_column: str, apply_savgol_snv: bool = True,
+                 group_col: str = None):
         super().__init__()
         df = pd.read_csv(data_filepath)
-        
+
         if target_column not in df.columns:
             raise ValueError(f"Target column '{target_column}' not found in the dataset.")
-        
+
         y_col = df[target_column]
-        
+
         if (y_col == -1).all():
             raise ValueError(f"All values in target column '{target_column}' are -1.")
-        
+
         non_neg = y_col[y_col != -1]
-        
+
         if len(non_neg.unique()) <= 1:
             raise ValueError(f"Target column '{target_column}' has only one unique value different from -1 or none.")
-        
+
         df = df[df[target_column] != -1]
 
         X_raw = df[[wl for wl in df.columns if "w_" in wl]].values.astype(np.float32)
         y_raw = df[target_column].values.astype(np.float32)
+        # optional group id (e.g. "_group_id"), kept aligned with y_raw through
+        # both the target-validity filter above and the outlier mask below --
+        # same idiom as main/dataset/classification_dataset.py's group_raw.
+        group_raw = df[group_col].values.ravel() if group_col and group_col in df.columns else None
 
         X_raw, keep_mask = preprocess_spectra(X_raw, apply_savgol_snv=apply_savgol_snv)
         n_dropped = (~keep_mask).sum()
@@ -35,6 +40,7 @@ class RegressionNIRSDataset(Dataset):
             print(f"[RegressionNIRSDataset:{target_column}] dropped {n_dropped} outlier spectra out of {len(keep_mask)}")
         self.X_raw = X_raw
         self.y_raw = y_raw[keep_mask]
+        self.group_raw = group_raw[keep_mask] if group_raw is not None else None
 
         self.mean_X = None
         self.std_X = None

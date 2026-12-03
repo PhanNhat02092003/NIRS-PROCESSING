@@ -15,7 +15,8 @@ class JointRegressionNIRSDataset(Dataset):
     convention the rest of this project's Stage 2 baselines use).
     """
 
-    def __init__(self, data_filepath: str, target_columns: list[str], apply_savgol_snv: bool = True):
+    def __init__(self, data_filepath: str, target_columns: list[str], apply_savgol_snv: bool = True,
+                 group_col: str = None):
         super().__init__()
         df = pd.read_csv(data_filepath)
 
@@ -31,6 +32,10 @@ class JointRegressionNIRSDataset(Dataset):
         self.target_columns = target_columns
         X_raw = df[[wl for wl in df.columns if "w_" in wl]].values.astype(np.float32)
         y_raw = df[target_columns].values.astype(np.float32)
+        # optional group id (e.g. "_group_id"), kept aligned with y_raw through
+        # both the target-validity filter above and the outlier mask below --
+        # same idiom as main/dataset/classification_dataset.py's group_raw.
+        group_raw = df[group_col].values.ravel() if group_col and group_col in df.columns else None
 
         X_raw, keep_mask = preprocess_spectra(X_raw, apply_savgol_snv=apply_savgol_snv)
         n_dropped = (~keep_mask).sum()
@@ -38,6 +43,7 @@ class JointRegressionNIRSDataset(Dataset):
             print(f"[JointRegressionNIRSDataset] dropped {n_dropped} outlier spectra out of {len(keep_mask)}")
         self.X_raw = X_raw
         self.y_raw = y_raw[keep_mask]
+        self.group_raw = group_raw[keep_mask] if group_raw is not None else None
 
         self.mean_X = None
         self.std_X = None

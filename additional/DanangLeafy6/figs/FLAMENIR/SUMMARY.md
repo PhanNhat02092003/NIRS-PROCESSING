@@ -18,47 +18,47 @@ Tổng số mẫu: 5675
 
 | safe_label   |   count |
 |:-------------|--------:|
-| Vuot nguong  |    3711 |
-| An toan      |    1964 |
+| Vuot nguong  |    3543 |
+| An toan      |    2132 |
 
 
 ## Theo từng hoạt chất x lớp: số có mặt / an toàn / vượt ngưỡng (MRL)
 
 | substance      | class    |   mrl |   n_present |   n_safe |   n_unsafe |
 |:---------------|:---------|------:|------------:|---------:|-----------:|
-| Thiamethoxam   | Rau Lá   |  3    |         351 |       10 |        341 |
-| Thiamethoxam   | Cà Chua  |  0.7  |         424 |        0 |        424 |
-| Thiamethoxam   | Cà Rốt   |  0.3  |         300 |        0 |        300 |
-| Thiamethoxam   | Dưa Leo  |  0.5  |         375 |        0 |        375 |
-| Thiamethoxam   | Khổ Qua  |  0.5  |         350 |        0 |        350 |
-| Thiamethoxam   | Đậu Cove |  0.01 |         275 |        0 |        275 |
-| Permethrin     | Rau Lá   |  5    |         100 |       16 |         84 |
-| Permethrin     | Cà Chua  |  1    |          75 |        0 |         75 |
-| Permethrin     | Cà Rốt   |  0.1  |          50 |        0 |         50 |
-| Permethrin     | Dưa Leo  |  0.5  |          75 |        0 |         75 |
-| Permethrin     | Khổ Qua  |  0.5  |         100 |        0 |        100 |
-| Permethrin     | Đậu Cove |  1    |         150 |        1 |        149 |
-| Azoxystrobin   | Rau Lá   | 10    |          50 |       50 |          0 |
-| Azoxystrobin   | Cà Chua  |  3    |         200 |       56 |        144 |
-| Azoxystrobin   | Cà Rốt   |  1    |         175 |        0 |        175 |
-| Azoxystrobin   | Dưa Leo  |  1    |         200 |        0 |        200 |
-| Azoxystrobin   | Khổ Qua  |  1    |         175 |        0 |        175 |
-| Azoxystrobin   | Đậu Cove |  3    |         150 |      138 |         12 |
-| Difenoconazole | Rau Lá   |  2    |          50 |        0 |         50 |
-| Difenoconazole | Cà Chua  |  0.6  |         200 |        0 |        200 |
-| Difenoconazole | Cà Rốt   |  0.2  |         175 |        0 |        175 |
-| Difenoconazole | Dưa Leo  |  0.2  |         200 |        0 |        200 |
-| Difenoconazole | Khổ Qua  |  0.2  |         175 |        0 |        175 |
-| Difenoconazole | Đậu Cove |  0.7  |         150 |        0 |        150 |
-| Cypermethrin   | Rau Lá   |  1    |         100 |        0 |        100 |
-| Cypermethrin   | Cà Chua  |  0.2  |          50 |        0 |         50 |
-| Cypermethrin   | Cà Rốt   |  0.01 |          50 |        0 |         50 |
-| Cypermethrin   | Dưa Leo  |  0.07 |          50 |        0 |         50 |
-| Cypermethrin   | Khổ Qua  |  0.07 |         125 |        0 |        125 |
-| Cypermethrin   | Đậu Cove |  0.7  |         100 |        0 |        100 |
-| Chlothianidin  | Rau Lá   |  2    |          50 |        0 |         50 |
-| Chlothianidin  | Cà Chua  |  0.05 |         250 |        0 |        250 |
-| Chlothianidin  | Cà Rốt   |  0.2  |         175 |        0 |        175 |
-| Chlothianidin  | Dưa Leo  |  0.02 |         175 |        0 |        175 |
-| Chlothianidin  | Khổ Qua  |  0.02 |         175 |        0 |        175 |
-| Chlothianidin  | Đậu Cove |  0.1  |         150 |        0 |        150 |
+| Thiamethoxam   | Rau Lá   |  3    |         345 |       10 |        335 |
+| Thiamethoxam   | Cà Chua  |  0.7  |         222 |        0 |        222 |
+| Thiamethoxam   | Cà Rốt   |  0.3  |         170 |        0 |        170 |
+| Thiamethoxam   | Dưa Leo  |  0.5  |         293 |        0 |        293 |
+| Thiamethoxam   | Khổ Qua  |  0.5  |         610 |        0 |        610 |
+| Thiamethoxam   | Đậu Cove |  0.01 |         435 |        0 |        435 |
+| Permethrin     | Rau Lá   |  5    |         101 |        5 |         96 |
+| Permethrin     | Cà Chua  |  1    |          95 |        0 |         95 |
+| Permethrin     | Cà Rốt   |  0.1  |          21 |        0 |         21 |
+| Permethrin     | Dưa Leo  |  0.5  |          11 |        0 |         11 |
+| Permethrin     | Khổ Qua  |  0.5  |         225 |        0 |        225 |
+| Permethrin     | Đậu Cove |  1    |          97 |        0 |         97 |
+| Azoxystrobin   | Rau Lá   | 10    |          61 |       60 |          1 |
+| Azoxystrobin   | Cà Chua  |  3    |         607 |        0 |        607 |
+| Azoxystrobin   | Cà Rốt   |  1    |          87 |        0 |         87 |
+| Azoxystrobin   | Dưa Leo  |  1    |          52 |        1 |         51 |
+| Azoxystrobin   | Khổ Qua  |  1    |          93 |        0 |         93 |
+| Azoxystrobin   | Đậu Cove |  3    |          50 |        1 |         49 |
+| Difenoconazole | Rau Lá   |  2    |         204 |        0 |        204 |
+| Difenoconazole | Cà Chua  |  0.6  |         103 |        0 |        103 |
+| Difenoconazole | Cà Rốt   |  0.2  |          18 |        0 |         18 |
+| Difenoconazole | Dưa Leo  |  0.2  |          61 |        0 |         61 |
+| Difenoconazole | Khổ Qua  |  0.2  |         306 |        0 |        306 |
+| Difenoconazole | Đậu Cove |  0.7  |         258 |        0 |        258 |
+| Cypermethrin   | Rau Lá   |  1    |          13 |        0 |         13 |
+| Cypermethrin   | Cà Chua  |  0.2  |         399 |        0 |        399 |
+| Cypermethrin   | Cà Rốt   |  0.01 |          11 |        0 |         11 |
+| Cypermethrin   | Dưa Leo  |  0.07 |           7 |        0 |          7 |
+| Cypermethrin   | Khổ Qua  |  0.07 |          25 |        0 |         25 |
+| Cypermethrin   | Đậu Cove |  0.7  |          20 |        0 |         20 |
+| Chlothianidin  | Rau Lá   |  2    |          11 |        0 |         11 |
+| Chlothianidin  | Cà Chua  |  0.05 |         503 |        0 |        503 |
+| Chlothianidin  | Cà Rốt   |  0.2  |         323 |        0 |        323 |
+| Chlothianidin  | Dưa Leo  |  0.02 |          17 |        0 |         17 |
+| Chlothianidin  | Khổ Qua  |  0.02 |          58 |        0 |         58 |
+| Chlothianidin  | Đậu Cove |  0.1  |          63 |        0 |         63 |

@@ -77,12 +77,21 @@ def plot_class_counts(df: pd.DataFrame, out_path: str, machine: str):
     plt.close(fig)
 
 
+def load_wavelengths(machine: str) -> np.ndarray:
+    path = f"{DATASET_ROOT}/leafy-position-scan/{machine}/processed/wavelengths.csv"
+    return pd.read_csv(path).values[0]
+
+
 def plot_mean_std_spectra(df: pd.DataFrame, out_path: str, machine: str):
     w_cols = [c for c in df.columns if c.startswith("w_")]
     X_raw = df[w_cols].values.astype(np.float32)
     y = df["category"].values
     X_sgsnv, keep = preprocess_spectra(X_raw)
     y_sgsnv = y[keep]
+    wl = load_wavelengths(machine)
+    # preprocess_spectra's outlier filter can drop a few rows but never
+    # changes the wavelength grid, so the same `wl` applies to both panels.
+    assert len(wl) == X_raw.shape[1], (machine, len(wl), X_raw.shape[1])
 
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
     for ax, (X, yy, title) in zip(axes, [(X_raw, y, "Phổ thô"), (X_sgsnv, y_sgsnv, "Sau SG + SNV")]):
@@ -92,11 +101,11 @@ def plot_mean_std_spectra(df: pd.DataFrame, out_path: str, machine: str):
                 continue
             mean = X[mask].mean(axis=0)
             std = X[mask].std(axis=0)
-            idx = np.arange(len(mean))
-            ax.plot(idx, mean, label=f"{cls} (n={mask.sum()})", color=COLORS[cls])
-            ax.fill_between(idx, mean - std, mean + std, alpha=0.2, color=COLORS[cls])
+            ax.plot(wl, mean, label=f"{cls} (n={mask.sum()})", color=COLORS[cls])
+            ax.fill_between(wl, mean - std, mean + std, alpha=0.2, color=COLORS[cls])
         ax.set_title(f"DanangLeafy6 ({machine}): {title}")
-        ax.set_xlabel("Chỉ số bước sóng")
+        ax.set_xlabel("Bước sóng (nm)")
+        ax.set_xlim(wl.min(), wl.max())
         ax.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(out_path, dpi=120)

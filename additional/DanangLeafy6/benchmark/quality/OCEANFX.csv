@@ -1,4 +1,4 @@
 method     , accuracy_mean, accuracy_std, precision_mean, precision_std, recall_mean, recall_std, f1_mean, f1_std
-LensNIR    ,         57.70,         4.73,          48.57,          3.45,       48.76,       2.79,   46.84,   2.31
-SMART-NIR  ,         57.08,         4.73,          50.45,          3.89,       49.49,       2.03,   47.81,   1.94
-GuidedDCNet,         60.94,         2.66,          55.02,          1.20,       53.90,       1.07,   52.90,   2.15
+SMART-NIR  ,         92.24,         0.86,          92.32,          0.88,       91.89,       1.11,   92.05,   0.94
+GuidedDCNet,         91.43,         0.92,          91.41,          0.94,       91.10,       1.18,   91.23,   1.05
+LensNIR    ,         89.82,         1.96,          89.83,          1.77,       89.82,       1.96,   89.69,   1.96

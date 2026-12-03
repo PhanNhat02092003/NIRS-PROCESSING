@@ -70,13 +70,23 @@ def print_regression_report(reg_true, reg_pred, target_names):
 
 
 def print_quality_report(d, food_true, food_pred, reg_true, reg_pred, aux_true, aux_pred):
-    if aux_pred is not None:
+    if aux_pred is not None and d.get("aux_multilabel"):
+        # DanangLeafy6: aux is a presence head (one flag per substance), not
+        # the quality decision itself -- gate quality_rules with it instead.
+        args_ = (d["food_classes"], d["target_names"], d["quality_rules"])
+        q_true = derive_quality(reg_true, food_true, *args_, missing_ok=True)
+        q_pred = derive_quality(reg_pred, food_pred, *args_, presence=aux_pred)
+        q_true, q_pred = q_true.astype(int), q_pred.astype(int)
+        names = QUALITY_CLASSES
+        title = "TASK 3 — QUALITY (derived PASS/FAIL, gated by presence head)"
+    elif aux_pred is not None:
         q_true, q_pred, names = aux_true, aux_pred, d["aux_classes"]
         title = "TASK 3 — QUALITY (quality head)"
     else:
         args_ = (d["food_classes"], d["target_names"], d["quality_rules"])
-        q_true = derive_quality(reg_true, food_true, *args_)
-        q_pred = derive_quality(reg_pred, food_pred, *args_)
+        kwargs_ = {"missing_ok": d.get("quality_missing_ok", False)}
+        q_true = derive_quality(reg_true, food_true, *args_, **kwargs_)
+        q_pred = derive_quality(reg_pred, food_pred, *args_, **kwargs_)
         keep = ~np.isnan(q_true)
         if (~keep).any():
             print(f"\n  [quality] {(~keep).sum()} samples skipped (required target missing)")
@@ -158,7 +168,8 @@ def main():
 
     model_args = SimpleNamespace(**vars(args), n_food=len(d["food_classes"]),
                                  n_targets=len(d["target_names"]),
-                                 n_aux=len(d["aux_classes"]), seq_len=d["seq_len"])
+                                 n_aux=len(d["aux_classes"]), seq_len=d["seq_len"],
+                                 aux_multilabel=d.get("aux_multilabel", False))
     model = build_model(model_args).to(device)
     model.load_state_dict(torch.load(args.checkpoint, map_location=device,
                                      weights_only=True))

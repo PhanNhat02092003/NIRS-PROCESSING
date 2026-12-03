@@ -22,7 +22,7 @@ import matplotlib.pyplot as plt
 from joblib import dump
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.model_selection import KFold, StratifiedKFold
+from sklearn.model_selection import GroupKFold, KFold, StratifiedGroupKFold, StratifiedKFold
 from torch.utils.data import Dataset
 from tqdm import tqdm
 
@@ -47,10 +47,28 @@ def make_folds(y_raw, k_folds, seed=42):
         return list(kf.split(np.arange(len(y_raw))))
 
 
+def make_group_folds(y_raw, groups, k_folds, seed=42):
+    """Same quantile-bin stratification as make_folds(), but group-aware
+    (StratifiedGroupKFold on `groups`) so one scanned batch (one group id)
+    never straddles train/val -- needed for datasets built by
+    main/downsample_training_data.py (e.g. DanangLeafy6), unlike
+    Grainit/Mango/Rapeseed which have no such grouping and use make_folds().
+    """
+    try:
+        bins = pd.qcut(y_raw, q=k_folds, labels=False, duplicates="drop")
+        if len(np.unique(bins)) < 2:
+            raise ValueError("not enough distinct quantile bins to stratify")
+        sgkf = StratifiedGroupKFold(n_splits=k_folds, shuffle=True, random_state=seed)
+        return list(sgkf.split(np.zeros(len(y_raw)), bins, groups))
+    except ValueError:
+        gkf = GroupKFold(n_splits=k_folds)
+        return list(gkf.split(np.arange(len(y_raw)), groups=groups))
+
+
 def train(model, train_loader, val_loader, device, epochs, criterion, optimizer, scheduler=None, patience=10,
           inverse_transform_y=None, accum_steps=1, grad_clip_norm=None, use_amp=False,
           save_history_path="history/smart_nir_regression.json", save_fig_path="history/plot.png",
-          save_best_model_path="checkpoint/checkpoint.pth"):
+          save_best_model_path="checkpoint/checkpoint.pth", log_space_metrics=False):
     """accum_steps=1 (default) is a plain per-batch optimizer step, matching
     every existing caller's behavior unchanged. accum_steps>1 lets a caller
     use a smaller DataLoader batch_size (to fit GPU memory) while still
@@ -72,6 +90,16 @@ def train(model, train_loader, val_loader, device, epochs, criterion, optimizer,
     pass True; only meaningful with a CUDA device (silently behaves like
     False otherwise, since torch.amp.autocast has no effect on CPU tensors
     without a device-appropriate dtype).
+
+    log_space_metrics=False (default) matches every existing caller's
+    behavior/history-dict keys unchanged. A caller with a heavy-tailed
+    target (e.g. DanangLeafy6's pesticide concentrations, where rare large
+    outliers dominate SS_tot/SS_res and make raw-scale R² catastrophically
+    negative even for a well-fit model) can pass True to additionally
+    report val_mae_log/val_rmse_log/val_r2_log -- the same metrics computed
+    on log1p(y) instead of y, which better reflects fit quality without
+    being dominated by outliers. Safe to apply unconditionally to the
+    already-inverse-transformed (> -1 by construction) report arrays.
     """
     best_loss = float('inf')
     best_model_wts = None
@@ -85,6 +113,10 @@ def train(model, train_loader, val_loader, device, epochs, criterion, optimizer,
         "val_rmse": [],
         "val_r2": []
     }
+    if log_space_metrics:
+        history["val_mae_log"] = []
+        history["val_rmse_log"] = []
+        history["val_r2_log"] = []
 
     for epoch in tqdm(range(1, epochs + 1)):
         # ----- Training -----
@@ -153,6 +185,16 @@ def train(model, train_loader, val_loader, device, epochs, criterion, optimizer,
         history["val_rmse"].append(val_rmse)
         history["val_r2"].append(val_r2)
 
+        if log_space_metrics:
+            y_true_log = np.log1p(np.asarray(y_true_report, dtype=np.float64))
+            y_pred_log = np.log1p(np.asarray(y_pred_report, dtype=np.float64))
+            val_mae_log = float(mean_absolute_error(y_true_log, y_pred_log))
+            val_rmse_log = float(np.sqrt(mean_squared_error(y_true_log, y_pred_log)))
+            val_r2_log = float(r2_score(y_true_log, y_pred_log))
+            history["val_mae_log"].append(val_mae_log)
+            history["val_rmse_log"].append(val_rmse_log)
+            history["val_r2_log"].append(val_r2_log)
+
         if scheduler is not None:
             # ReduceLROnPlateau needs the metric it's tracking; other
             # schedulers (CosineAnnealingLR, SequentialLR, ...) step on
@@ -182,6 +224,7 @@ def train(model, train_loader, val_loader, device, epochs, criterion, optimizer,
             f"MAE: {val_mae:.4f} | "
             f"RMSE: {val_rmse:.4f} | "
             f"R²: {val_r2:.4f}"
+            + (f" | R²(log): {val_r2_log:.4f}" if log_space_metrics else "")
         )
 
     if best_model_wts is not None:
@@ -256,7 +299,11 @@ def fit_xy_scaler(X_train, y_train):
 
 
 def train_for_substance(X_raw, y_raw, substance_name, folds,
-                         save_history_dir, save_checkpoint_dir):
+                         save_history_dir, save_checkpoint_dir, log_space_metrics=False):
+    """log_space_metrics=False (default) matches every existing caller's
+    history-dict keys unchanged (see regression.train()'s docstring for
+    the rationale); pass True to additionally store val_mae_log/
+    val_rmse_log/val_r2_log per fold."""
     fold_histories = []
 
     for fold, (train_idx, val_idx) in enumerate(folds):
@@ -293,6 +340,13 @@ def train_for_substance(X_raw, y_raw, substance_name, folds,
 
         history = {"val_mae": [val_mae], "val_rmse": [val_rmse], "val_r2": [val_r2]}
 
+        if log_space_metrics:
+            y_true_log = np.log1p(np.asarray(y_val_raw, dtype=np.float64))
+            y_pred_log = np.log1p(np.asarray(y_pred, dtype=np.float64))
+            history["val_mae_log"] = [float(mean_absolute_error(y_true_log, y_pred_log))]
+            history["val_rmse_log"] = [float(np.sqrt(mean_squared_error(y_true_log, y_pred_log)))]
+            history["val_r2_log"] = [float(r2_score(y_true_log, y_pred_log))]
+
         os.makedirs(save_history_dir, exist_ok=True)
         with open(save_history_path, "w") as f:
             json.dump(history, f, indent=4)
@@ -306,6 +360,9 @@ def train_for_substance(X_raw, y_raw, substance_name, folds,
     avg_r2 = np.mean([h["val_r2"][0] for h in fold_histories])
     avg_rmse = np.mean([h["val_rmse"][0] for h in fold_histories])
     print(f"Average validation R2 across folds for {substance_name}: {avg_r2:.4f} (RMSE: {avg_rmse:.4f})")
+    if log_space_metrics and fold_histories and "val_r2_log" in fold_histories[0]:
+        avg_r2_log = np.mean([h["val_r2_log"][0] for h in fold_histories])
+        print(f"Average validation R2(log) across folds for {substance_name}: {avg_r2_log:.4f}")
 
 
 class SpectralImageDataset(Dataset):

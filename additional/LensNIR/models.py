@@ -602,7 +602,17 @@ class _MultiTaskModel(nn.Module):
             aux_logits  : (B, n_aux) or None  quality-head logits
         """
         h = self._encode(self._prep(x))
-        aux_logits = self.aux_head(h) if self.aux_head is not None else None
+        if self.aux_head is None:
+            aux_logits = None
+        elif getattr(self, "aux_multilabel", False):
+            # DanangLeafy6 presence head: detach so its loss can't pull the
+            # shared encoder away from what's best for food/reg (measured:
+            # without this, food_acc dropped ~5pp [80.8%->75.5% mean] for no
+            # clear gain in the derived quality decision). It still trains
+            # its own weights as a probe on the encoder's existing features.
+            aux_logits = self.aux_head(h.detach())
+        else:
+            aux_logits = self.aux_head(h)
         return self.food_head(h), self.reg_head(h), aux_logits
 
     def predict(self, x: torch.Tensor):
@@ -618,7 +628,14 @@ class _MultiTaskModel(nn.Module):
             food_logits, reg_z, aux_logits = self(x)
         if was_training:
             self.train()
-        aux_pred = aux_logits.argmax(-1) if aux_logits is not None else None
+        if aux_logits is None:
+            aux_pred = None
+        elif getattr(self, "aux_multilabel", False):
+            # Per-target presence detection (DanangLeafy6): independent
+            # sigmoid per column, not a single softmax class.
+            aux_pred = (torch.sigmoid(aux_logits) > 0.5).long()
+        else:
+            aux_pred = aux_logits.argmax(-1)
         return food_logits.argmax(-1), self.denormalize(reg_z), aux_pred
 
 
