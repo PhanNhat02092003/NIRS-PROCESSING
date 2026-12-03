@@ -403,16 +403,20 @@ def analyze_spectrum(spectra: np.ndarray, machine: str):
                 categories[i] = leafy_subtypes[j]
                 cat_conf[i] = leafy_confs[j]
 
-    detected_list, detect_conf = infer_substances_detection(spectra, machine, categories)
-    severity_list, severity_conf = infer_substances_severity(spectra, machine, categories, detected_list)
+    # TẠM THỜI (2026-12-04, theo yêu cầu): bỏ qua Bước 1/2 phát hiện/đánh giá
+    # dư lượng thuốc -- API chỉ forward qua module phân loại (category /
+    # leafy resolver ở trên), còn nhãn thuốc luôn cố định là an toàn.
+    # Để khôi phục Bước 1/2, bỏ comment 2 dòng infer_substances_* và đổi lại
+    # phần dựng `results` như trước (xem git log phần này).
+    # detected_list, detect_conf = infer_substances_detection(spectra, machine, categories)
+    # severity_list, severity_conf = infer_substances_severity(spectra, machine, categories, detected_list)
 
     results = []
-    for i, (category, detected, severity) in enumerate(zip(categories, detected_list, severity_list)):
-        over_threshold = [s for s, verdict in severity.items() if verdict == "Vượt ngưỡng"]
+    for i, category in enumerate(categories):
         results.append({
             "category": _coded(FOOD_NAME_TO_ID[category], cat_conf[i]),
-            "substances_detected": [_coded(SUBSTANCE_NAME_TO_ID[s], detect_conf[i][s]) for s in detected],
-            "safe": len(over_threshold) == 0,
-            "substances_over_threshold": [_coded(SUBSTANCE_NAME_TO_ID[s], severity_conf[i][s]) for s in over_threshold],
+            "substances_detected": [],
+            "safe": True,
+            "substances_over_threshold": [],
         })
     return results
