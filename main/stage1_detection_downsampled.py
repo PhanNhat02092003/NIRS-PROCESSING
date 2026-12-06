@@ -53,7 +53,7 @@ from sklearn.metrics import (accuracy_score, average_precision_score, brier_scor
                               f1_score, precision_recall_curve, precision_score, recall_score)
 from sklearn.model_selection import StratifiedGroupKFold, train_test_split
 
-from dataset.preprocessing import preprocess_spectra
+from dataset.preprocessing import preprocess_spectra, preprocess_spectra_2nd_derivative
 from model.smartnir_food_model import SmartNIRWithFood, predict_logit_diff
 
 load_dotenv()
@@ -246,10 +246,20 @@ def main():
     folds = [int(f) for f in os.environ["FOLDS"].split(",")] if os.environ.get("FOLDS") else None
     tag = os.environ.get("TAG", "stage1_smartnir_downsampled")
 
+    # PREPROC=2nd_derivative is an experimental alternative to the default
+    # SNV+savgol smoothing, prototyped to fix Flutolanil/Chlopyrifos Methyl's
+    # near-chance Stage-1 separability -- see conversation history. Not the
+    # default; must be opted into per retrain via env until validated enough
+    # to replace preprocess_spectra for the deployed checkpoints.
+    preproc = os.environ.get("PREPROC", "snv")
+
     root = os.environ["DATASET_ROOT"]
     df = pd.read_csv(f"{root}/{machine}/ALL_downsampled3.csv")  # CAP=25
     w_cols = sorted((c for c in df.columns if c.startswith("w_")), key=lambda c: int(c.split("_")[1]))
-    X, keep = preprocess_spectra(df[w_cols].values.astype(np.float32))
+    if preproc == "2nd_derivative":
+        X, keep = preprocess_spectra_2nd_derivative(df[w_cols].values.astype(np.float32))
+    else:
+        X, keep = preprocess_spectra(df[w_cols].values.astype(np.float32))
     df = df[keep].reset_index(drop=True)
 
     bin_factor = int(os.environ.get("BIN", 8 if machine == "OCEANFX" else 1))

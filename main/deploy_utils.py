@@ -6,6 +6,7 @@ from model.classification_model import *
 from model.guideddcnet_model import GuidedDCNet, GuidedDCNetConfig
 from model.smartnir_food_model import SmartNIRWithFood, predict_logit_diff, food_prior_shrinkage
 from dataset.preprocessing import savgol_smooth, snv
+from scipy.signal import savgol_filter
 
 import numpy as np
 from pydantic import BaseModel
@@ -74,6 +75,45 @@ def _preprocess(spectra: np.ndarray, machine: str) -> np.ndarray:
     # only the per-sample steps are replicated here.
     spectra = snv(savgol_smooth(spectra)).astype(np.float32)
     return _bin_spectra(spectra, machine)
+
+
+def _preprocess_2nd_derivative(spectra: np.ndarray, machine: str) -> np.ndarray:
+    # Alternative to _preprocess(): Savitzky-Golay 2nd derivative, no SNV
+    # (mirrors dataset/preprocessing.py's preprocess_spectra_2nd_derivative,
+    # minus the dataset-wide outlier filter -- see _preprocess()'s comment).
+    # Beats SNV+smoothing for a substance-/machine-specific subset of Stage 1
+    # gates (STAGE1_PREPROC_SELECTION decides which); not a universal
+    # replacement -- see conversation history / stage1_preproc_selection.json.
+    spectra = savgol_filter(spectra, window_length=11, polyorder=2, deriv=2, axis=1).astype(np.float32)
+    return _bin_spectra(spectra, machine)
+
+
+def _load_stage1_preproc_selection() -> dict:
+    path = "data/substance_regression/stage1_preproc_selection.json"
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return json.load(f)
+
+
+# Per (machine, substance) choice of "snv" (stage1_smartnir_downsampled,
+# currently deployed) vs "2nd_derivative" (stage1_smartnir_d2) for Bước 1's
+# detection gate. Built from a full 19-substance x 2-machine retrain
+# comparison (ROC-AUC + ghost-rate-at-matched-recall, both measured via
+# _smartnir_ensemble -- see conversation history): swapping ALL substances to
+# 2nd-derivative preprocessing is a net wash (mean delta-AUC ~ -0.007 across
+# all 38 pairs, only half improve), so instead each gate independently keeps
+# whichever preprocessing scored a clear win (AUC improved by >=0.03 AND
+# ghost rate didn't worsen by more than 0.01) when it was retrained under
+# both. Missing from the file, or the file missing entirely, defaults to
+# "snv" (today's deployed behavior). Not a function of category/food -- same
+# choice for every request on a given machine.
+STAGE1_PREPROC_SELECTION = _load_stage1_preproc_selection()
+STAGE1_PREPROC_TAG = {"snv": "stage1_smartnir_downsampled", "2nd_derivative": "stage1_smartnir_d2"}
+
+
+def _stage1_preproc_choice(machine: str, substance: str) -> str:
+    return STAGE1_PREPROC_SELECTION.get(machine, {}).get(substance, "snv")
 
 
 def _food_onehot(categories: List[str]) -> np.ndarray:
@@ -203,19 +243,28 @@ def infer_substances_detection(spectra: np.ndarray, machine: str, categories: Li
     miss rate on the external test-data land closest to each other; a
     Recall>=0.99 floor minimizes miss rate but drives false-alarm to ~100%
     due to compounding across 19 independent per-substance gates, see
-    conversation history)
-    (checkpoint/substance_regression/stage1_smartnir_downsampled), 5-fold
-    ensemble."""
+    conversation history), 5-fold ensemble.
+
+    Each substance's gate independently runs on whichever preprocessing
+    (SNV+smoothing vs 2nd derivative) STAGE1_PREPROC_SELECTION says won for
+    that (machine, substance) pair, loading that preprocessing's own
+    checkpoint tag (stage1_smartnir_downsampled vs stage1_smartnir_d2) --
+    see _stage1_preproc_choice()."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    spectra = _preprocess(spectra, machine)
+    spectra_by_preproc = {
+        "snv": _preprocess(spectra, machine),
+        "2nd_derivative": _preprocess_2nd_derivative(spectra, machine),
+    }
     Ft = torch.tensor(_food_onehot(categories), device=device)
 
     results = [[] for _ in range(len(spectra))]
     confidences = [{} for _ in range(len(spectra))]
     for substance in SUBSTANCES:
-        data_dir = f"data/substance_regression/stage1_smartnir_downsampled/{machine}/{substance}"
-        ckpt_dir = f"checkpoint/substance_regression/stage1_smartnir_downsampled/{machine}/{substance}"
-        avg_prob, avg_thr = _smartnir_ensemble(spectra, Ft, data_dir, ckpt_dir, substance, device)
+        preproc = _stage1_preproc_choice(machine, substance)
+        tag = STAGE1_PREPROC_TAG[preproc]
+        data_dir = f"data/substance_regression/{tag}/{machine}/{substance}"
+        ckpt_dir = f"checkpoint/substance_regression/{tag}/{machine}/{substance}"
+        avg_prob, avg_thr = _smartnir_ensemble(spectra_by_preproc[preproc], Ft, data_dir, ckpt_dir, substance, device)
         if avg_prob is None:
             continue
         conf = _threshold_confidence(avg_prob, avg_thr)

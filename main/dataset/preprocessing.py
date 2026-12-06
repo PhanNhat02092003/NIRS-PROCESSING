@@ -94,3 +94,24 @@ def preprocess_spectra(X: np.ndarray, apply_savgol_snv: bool = True):
         X = savgol_smooth(X)
         X = snv(X)
     return X.astype(np.float32), keep_mask
+
+
+def preprocess_spectra_2nd_derivative(X: np.ndarray, window_length: int = 11, polyorder: int = 2):
+    """Outlier filter -> Savitzky-Golay 2nd derivative (no SNV).
+
+    Found (validate_substance_signatures.py / ad-hoc LR cross-validation,
+    see conversation history) to beat plain SNV+savgol_smooth's
+    presence/absence separability for every Stage-1 substance tested on
+    FLAMENIR, not just the Flutolanil/Chlopyrifos Methyl "ghost" cases that
+    prompted the comparison -- SNV's scatter correction evidently also
+    washes out some of the subtle local peak-shape signal that these trace
+    residues leave, which the 2nd derivative's baseline removal preserves
+    instead. Unlike preprocess_spectra_derivative's 1st derivative (used
+    for the leafy-green sub-classifier), SNV is intentionally skipped here:
+    applying SNV before taking the 2nd derivative was tested and performed
+    worse in the same comparison.
+    """
+    keep_mask = remove_spectral_outliers(X)
+    X = X[keep_mask]
+    X = savgol_filter(X, window_length=window_length, polyorder=polyorder, deriv=2, axis=1)
+    return X.astype(np.float32), keep_mask

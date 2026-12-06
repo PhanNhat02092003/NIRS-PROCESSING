@@ -1,0 +1,38 @@
+{
+    "threshold": [
+        0.07634015536903103
+    ],
+    "val_acc": [
+        0.4
+    ],
+    "val_precision": [
+        0.591733218217138
+    ],
+    "val_recall": [
+        0.5906666666666667
+    ],
+    "val_f1": [
+        0.39999274093297155
+    ],
+    "val_pr_auc": [
+        0.5124013511313932
+    ],
+    "brier_before_calibration": [
+        0.14603966770863408
+    ],
+    "brier_after_calibration": [
+        0.14260997016285093
+    ],
+    "val_pos_recall": [
+        0.928
+    ],
+    "val_pos_precision": [
+        0.25663716814159293
+    ],
+    "val_acc_best_threshold": [
+        0.8156521739130435
+    ],
+    "seconds": [
+        25.300455570220947
+    ]
+}
